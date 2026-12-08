@@ -1,0 +1,17 @@
+/OBJ*/
+/backup/
+*.log
+*.uvopt*
+*.uvguix*
+*.uvgui.*
+JLinkSettings.ini
+__pycache__/
+*.py[cod]
+/V6-Display-Diagnostics/
+/V6-Extended-History/
+/V6-Light-Screenshots/
+/V6-Performance-Screenshots/
+/V6-Player-Layout/
+/V6-Screenshots/
+/V6-Spectrum-*/
+/V6-Spectrum-FPS.png
