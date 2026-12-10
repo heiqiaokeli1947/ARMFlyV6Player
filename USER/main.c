@@ -32,6 +32,8 @@
 #define TOUCH_QUEUE_LENGTH 64
 #define SWIPE_MIN_PIXELS 48
 #define SWIPE_ANIMATION_MS 240
+#define DISC_FRAME_MS (2 * LV_DISP_DEF_REFR_PERIOD)
+#define DISC_REVOLUTION_MS 15000u
 static FATFS sd;
 /* The offset table grows up and UTF-16 names grow down within this region. */
 static uint32_t *const track_offsets = (uint32_t *)V6_LIBRARY_BASE;
@@ -46,7 +48,7 @@ static const TCHAR *music_path = L"0:/MUSIC/";
 static lv_obj_t *cover_image, *record_art, *cover_placeholder, *record_ring;
 static lv_obj_t *artist, *seek_slider, *elapsed_label, *duration_label, *volume_label, *mode_icon, *mode_one;
 static int record_mode = 1, artwork_ready, seek_dragging;
-static uint32_t seek_request = UINT32_MAX, disc_tick;
+static uint32_t seek_request = UINT32_MAX, disc_tick, disc_phase_ms;
 static unsigned disc_angle, play_mode, volume_level = 35;
 static uint32_t random_state = 0x385ab19du;
 enum { PLAY_ORDER, PLAY_RANDOM, PLAY_REPEAT_ONE, PLAY_MODE_COUNT };
@@ -928,7 +930,7 @@ static void ui_task(void *arg)
             show_track_title(current);
             if (cover_handle && (!cover_job || (cover_job & COVER_INDEX_MASK) != current)) {
                 artwork_ready = 0;
-                disc_angle = 0;
+                disc_phase_ms = disc_angle = 0;
                 set_cover_style();
                 cover_job = ((cover_job + (1u << COVER_INDEX_BITS)) & ~COVER_INDEX_MASK) | current;
                 xTaskNotify(cover_handle, cover_job, eSetValueWithOverwrite);
@@ -988,9 +990,11 @@ static void ui_task(void *arg)
         }
         if (active_tab == 0 && !transitioning) {
             if (record_mode && artwork_ready && player_active && !player_paused &&
-                !swipe_in_progress && lv_tick_elaps(disc_tick) >= 90) {
-                disc_angle = (disc_angle + lv_tick_elaps(disc_tick) * 3600u / 15000u) % 3600u;
-                disc_tick = lv_tick_get();
+                !swipe_in_progress && lv_tick_elaps(disc_tick) >= DISC_FRAME_MS) {
+                uint32_t tick = lv_tick_get();
+                disc_phase_ms = (disc_phase_ms + tick - disc_tick) % DISC_REVOLUTION_MS;
+                disc_angle = disc_phase_ms * 3600u / DISC_REVOLUTION_MS;
+                disc_tick = tick;
                 cover_rotate(record_art, disc_angle);
             } else if (!record_mode || !artwork_ready || !player_active || player_paused || swipe_in_progress) {
                 disc_tick = lv_tick_get();

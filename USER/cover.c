@@ -141,6 +141,15 @@ static void make_disc(void)
     }
 }
 
+/* Interpolate the existing degree table for 0.1 degree animation steps. */
+static int32_t disc_sine(unsigned angle)
+{
+    unsigned degree = angle / 10u;
+    int32_t a = lv_trigo_sin(degree);
+    int32_t b = lv_trigo_sin(degree + 1);
+    return a + (b - a) * (int)(angle % 10u) / 10;
+}
+
 void cover_paint_record(lv_event_t *event)
 {
     lv_draw_ctx_t *ctx;
@@ -155,8 +164,8 @@ void cover_paint_record(lv_event_t *event)
     lv_obj_get_coords(lv_event_get_target(event), &box);
     if (!_lv_area_intersect(&clip, &box, ctx->clip_area)) return;
     if (ctx->wait_for_finish) ctx->wait_for_finish(ctx);
-    sine = lv_trigo_sin(rotation);
-    cosine = lv_trigo_sin(rotation + 90);
+    sine = disc_sine(rotation);
+    cosine = disc_sine(rotation + 900);
     stride = lv_area_get_width(ctx->buf_area);
     for (y = clip.y1; y <= clip.y2; y++) {
         dy = y - box.y1 - center;
@@ -178,9 +187,8 @@ void cover_paint_record(lv_event_t *event)
 
 void cover_rotate(lv_obj_t *image, unsigned angle)
 {
-    int degrees = angle / 10;
-    if (show_record && degrees != rotation) {
-        rotation = degrees;
+    if (show_record && (int)angle != rotation) {
+        rotation = angle;
         lv_obj_invalidate(image);
     }
 }
