@@ -44,6 +44,9 @@ u8 convert_from_bytes_to_power_of_two(u16 NumberOfBytes);
 static u8 CardType=SDIO_STD_CAPACITY_SD_CARD_V1_1;		//SD卡类型（默认为1.x卡）
 static u32 CSD_Tab[4],CID_Tab[4],RCA=0;					//SD卡CSD,CID以及相对地址(RCA)数据
 static u8 read_dma_enabled = 1;
+static int sd_high_speed_blocked;
+volatile uint32_t sd_high_speed_state, sd_card_clock_hz, sd_high_speed_fallbacks;
+static void sd_try_high_speed(void);
 static u8 DeviceMode=SD_DMA_MODE;		   				//工作模式,注意,工作模式必须通过SD_SetDeviceMode,后才算数.这里只是定义一个默认的模式(SD_DMA_MODE)
 static u8 StopCondition=0; 								//是否发送停止传输标志位,DMA多块读写的时候用到  
 volatile SD_Error TransferError=SD_OK;					//数据传输错误标志,DMA读写时使用	    
@@ -130,7 +133,14 @@ SD_Error SD_Init(void)
 		//errorstatus=SD_SetDeviceMode(SD_DMA_MODE);	//设置为DMA模式
 		errorstatus=SD_SetDeviceMode(SD_POLLING_MODE);//设置为查询模式
  	}
-	if (errorstatus == SD_OK) read_dma_enabled = 1;
+	if (errorstatus == SD_OK) {
+        read_dma_enabled = 1;
+        sd_card_clock_hz = 48000000u / (clkdiv + 2u);
+        sd_high_speed_state = 0;
+        if (!sd_high_speed_blocked && (CardType == SDIO_HIGH_CAPACITY_SD_CARD ||
+            CardType == SDIO_STD_CAPACITY_SD_CARD_V1_1 || CardType == SDIO_STD_CAPACITY_SD_CARD_V2_0))
+            sd_try_high_speed();
+    }
 	return errorstatus;		 
 }
 //SDIO时钟初始化设置
@@ -605,6 +615,13 @@ static SD_Error finish_read_dma(SD_Error result, int multi)
     if (result != SD_OK) {
         read_dma_enabled = 0;
         sd_dma_fallbacks++;
+        if (sd_card_clock_hz == 48000000u) {
+            sd_high_speed_blocked = 1;
+            sd_high_speed_state = 4;
+            sd_high_speed_fallbacks++;
+            SDIO->CLKCR &= ~SDIO_CLKCR_BYPASS;
+            sd_card_clock_hz = 48000000u / ((SDIO->CLKCR & 255u) + 2u);
+        }
     } else {
         sd_dma_reads++;
     }
@@ -653,6 +670,48 @@ static SD_Error finish_read_pio(SD_Error result, uint32_t *out, uint32_t bytes, 
         if (result == SD_OK) result = stop;
     }
     return result;
+}
+
+static SD_Error sd_switch_function(uint32_t argument, uint32_t status[16])
+{
+    SD_Error result;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    SDIO->DCTRL = 0;
+    SDIO_ClearFlag(SDIO_STATIC_FLAGS);
+    SDIO->DTIMER = 240000u;
+    SDIO->DLEN = 64u;
+    SDIO->DCTRL = (6u << 4) | SDIO_DCTRL_DTDIR | SDIO_DCTRL_DTEN;
+    SDIO_CmdInitStructure.SDIO_Argument = argument;
+    SDIO_CmdInitStructure.SDIO_CmdIndex = 6;
+    SDIO_CmdInitStructure.SDIO_Response = SDIO_Response_Short;
+    SDIO_CmdInitStructure.SDIO_Wait = SDIO_Wait_No;
+    SDIO_CmdInitStructure.SDIO_CPSM = SDIO_CPSM_Enable;
+    SDIO_SendCommand(&SDIO_CmdInitStructure);
+    result = finish_read_pio(CmdResp1Error(6), status, 64, 0);
+    __set_PRIMASK(primask);
+    return result;
+}
+
+static void sd_try_high_speed(void)
+{
+    uint32_t status[16];
+    const uint8_t *bytes = (const uint8_t *)status;
+    if (sd_switch_function(0x00fffff1u, status) != SD_OK) {
+        sd_high_speed_state = 1;
+        return;
+    }
+    if (!(bytes[13] & 2u)) {
+        sd_high_speed_state = 2;
+        return;
+    }
+    if (sd_switch_function(0x80fffff1u, status) != SD_OK || (bytes[16] & 15u) != 1u) {
+        sd_high_speed_state = 3;
+        return;
+    }
+    SDIO->CLKCR |= SDIO_CLKCR_BYPASS;
+    sd_card_clock_hz = 48000000u;
+    sd_high_speed_state = 5;
 }
 
 SD_Error SD_ReadBlock(u8 *buf,long long addr,u16 blksize)

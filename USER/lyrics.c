@@ -17,7 +17,8 @@
 /* Reserve the tail of the V6's 16 MiB SDRAM, above both frame buffers and heaps. */
 #define FONT_SDRAM ((uint8_t *)V6_FONT_BASE)
 #define FONT_SDRAM_BYTES (V6_LIBRARY_BASE - V6_FONT_BASE)
-#define FONT_READ_CHUNK (16U * 1024U)
+#define FONT_READ_CHUNK (48U * 1024U)
+#define FONT_READ_FALLBACK (16U * 1024U)
 
 typedef struct { uint32_t time; uint16_t text; } Cue;
 typedef struct { uint32_t code; uint8_t bits[GLYPH_BYTES]; } Glyph;
@@ -30,6 +31,7 @@ typedef struct {
 } FontReader;
 
 volatile uint32_t lyrics_font_sdram_bytes, lyrics_font_preload_cycles;
+volatile uint32_t lyrics_font_read_cycles, lyrics_font_copy_cycles, lyrics_font_read_calls;
 static uint32_t memory_font_slots;
 static int memory_font_extended;
 static Cue *cues;
@@ -84,17 +86,27 @@ void lyrics_preload_font(void)
 {
     FIL file;
     uint8_t *buffer;
-    UINT read, chunk;
+    UINT read, chunk, capacity = FONT_READ_CHUNK;
+    uint32_t phase;
+    FRESULT result;
     uint32_t offset = 0, bytes, slots = 0, start = DWT->CYCCNT;
     int extended = 0;
     if (lyrics_font_sdram_bytes || f_open(&file, FONT_PATH, FA_READ) != FR_OK) return;
     bytes = f_size(&file);
     if (bytes >= 8 && bytes <= FONT_SDRAM_BYTES) {
-        buffer = mymalloc(SRAMIN, FONT_READ_CHUNK);
+        buffer = mymalloc(SRAMIN, capacity);
+        if (!buffer) {
+            capacity = FONT_READ_FALLBACK;
+            buffer = mymalloc(SRAMIN, capacity);
+        }
         if (buffer) {
             while (offset < bytes) {
-                chunk = bytes - offset > FONT_READ_CHUNK ? FONT_READ_CHUNK : bytes - offset;
-                if (f_read(&file, buffer, chunk, &read) != FR_OK || read != chunk) break;
+                chunk = bytes - offset > capacity ? capacity : bytes - offset;
+                phase = DWT->CYCCNT;
+                result = f_read_contiguous(&file, buffer, chunk, &read);
+                lyrics_font_read_cycles += DWT->CYCCNT - phase;
+                lyrics_font_read_calls++;
+                if (result != FR_OK || read != chunk) break;
                 if (!offset) {
                     if (read >= 12 && !memcmp(buffer, "LRC24U01", 8)) {
                         memcpy(&slots, buffer + 8, sizeof slots);
@@ -103,7 +115,9 @@ void lyrics_preload_font(void)
                         extended = buffer[7] == '2';
                     } else break;
                 }
+                phase = DWT->CYCCNT;
                 memcpy(FONT_SDRAM + offset, buffer, chunk);
+                lyrics_font_copy_cycles += DWT->CYCCNT - phase;
                 offset += chunk;
             }
             myfree(SRAMIN, buffer);

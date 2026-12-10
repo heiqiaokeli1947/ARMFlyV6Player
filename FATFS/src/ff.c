@@ -2546,16 +2546,16 @@ FRESULT f_open (
 /* Read File                                                             */
 /*-----------------------------------------------------------------------*/
 
-FRESULT f_read (
+static FRESULT read_file (
 	FIL* fp, 		/* Pointer to the file object */
 	void* buff,		/* Pointer to data buffer */
 	UINT btr,		/* Number of bytes to read */
-	UINT* br		/* Pointer to number of bytes read */
+	UINT* br, int merge_clusters		/* Pointer to number of bytes read */
 )
 {
 	FRESULT res;
-	DWORD clst, sect, remain;
-	UINT rcnt, cc;
+	DWORD clst, sect, remain, last, next;
+	UINT rcnt, cc, wanted, extra;
 	BYTE csect, *rbuff = (BYTE*)buff;
 
 
@@ -2594,10 +2594,23 @@ FRESULT f_read (
 			sect += csect;
 			cc = btr / SS(fp->fs);				/* When remaining bytes >= sector size, */
 			if (cc) {							/* Read maximum contiguous sectors directly */
-				if (csect + cc > fp->fs->csize)	/* Clip at cluster boundary */
-					cc = fp->fs->csize - csect;
-				if (disk_read(fp->fs->drv, rbuff, sect, cc))
-					ABORT(fp->fs, FR_DISK_ERR);
+                wanted = cc > 96u ? 96u : cc;
+                if (csect + cc > fp->fs->csize)
+                    cc = fp->fs->csize - csect;
+                last = fp->clust;
+                if (merge_clusters) {
+                    while (cc < wanted) {
+                        next = get_fat(fp->fs, last);
+                        if (next != last + 1 || next >= fp->fs->n_fatent) break;
+                        extra = wanted - cc;
+                        if (extra > fp->fs->csize) extra = fp->fs->csize;
+                        cc += extra;
+                        last = next;
+                    }
+                }
+                if (disk_read(fp->fs->drv, rbuff, sect, cc))
+                    ABORT(fp->fs, FR_DISK_ERR);
+                fp->clust = last;
 #if !_FS_READONLY && _FS_MINIMIZE <= 2			/* Replace one of the read sectors with cached data if it contains a dirty sector */
 #if _FS_TINY
 				if (fp->fs->wflag && fp->fs->winsect - sect < cc)
@@ -2638,6 +2651,17 @@ FRESULT f_read (
 
 	LEAVE_FF(fp->fs, FR_OK);
 }
+
+FRESULT f_read(FIL *fp, void *buff, UINT btr, UINT *br)
+{
+    return read_file(fp, buff, btr, br, 0);
+}
+
+FRESULT f_read_contiguous(FIL *fp, void *buff, UINT btr, UINT *br)
+{
+    return read_file(fp, buff, btr, br, 1);
+}
+
 
 
 
